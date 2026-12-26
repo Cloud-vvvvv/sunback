@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SUNBACK — the world only wakes where you carry the sun</title>
+<meta name="description" content="Open world game: the sun is on your back. A frozen world thaws into spring in a ring around you. Wake 12 valley beacons on foot and by cart before your sun burns down.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0b1420;font-family:Georgia,'Times New Roman',serif;color:#fff}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+#hud{position:absolute;inset:0;pointer-events:none}
+#title{position:absolute;top:14px;left:18px;text-shadow:0 2px 10px #000}
+#title h1{margin:0;font-size:34px;letter-spacing:6px;color:#ffd98a}
+#title p{margin:2px 0 0;font-size:14px;font-style:italic;color:#e8f2ff}
+#quest{position:absolute;top:14px;left:50%;transform:translateX(-50%);background:rgba(10,18,32,.72);
+ border:1px solid #ffd98a88;border-radius:12px;padding:8px 18px;text-align:center;max-width:520px}
+#quest b{color:#ffd98a;font-size:17px}#quest span{display:block;font-size:13px;color:#dbe9ff}
+#map{position:absolute;top:14px;right:14px;border:2px solid #ffd98a88;border-radius:12px;background:#0d1a2acc}
+#bars{position:absolute;left:18px;bottom:16px;background:rgba(10,18,32,.72);border-radius:12px;padding:10px 14px;font-size:14px;min-width:230px}
+.bar{height:10px;background:#26344a;border-radius:5px;margin:4px 0 8px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:5px}
+#sunbar i{background:linear-gradient(90deg,#ff9a3c,#ffd98a)}#scorchbar i{background:linear-gradient(90deg,#c94f2e,#ffb03c)}
+#keys{position:absolute;right:14px;bottom:16px;text-align:right;font-size:13px;color:#dbe9ff;text-shadow:0 1px 6px #000;line-height:1.5}
+#toast{position:absolute;bottom:110px;left:50%;transform:translateX(-50%);font-size:22px;color:#ffd98a;
+ text-shadow:0 2px 12px #000;opacity:0;transition:opacity .4s;text-align:center}
+#menu{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 65%,transparent 30%,rgba(5,10,20,.82) 78%)}
+#menu .card{text-align:center;pointer-events:auto}
+#menu h1{font-size:64px;letter-spacing:14px;margin:0;color:#ffd98a;text-shadow:0 4px 30px #ff9a3c88}
+#menu p{font-size:18px;font-style:italic;color:#e8f2ff;margin:6px 0 20px}
+#menu button{pointer-events:auto;font-family:inherit;font-size:18px;margin:0 8px;padding:12px 26px;border-radius:12px;
+ border:1px solid #ffd98a;background:rgba(20,30,50,.85);color:#ffd98a;cursor:pointer}
+#menu button:hover{background:#ffd98a;color:#20304a}
+#menu .small{font-size:13px;color:#b9cbe4;margin-top:16px;font-style:normal}
+</style></head><body>
+<canvas id="gl"></canvas>
+<div id="hud">
+ <div id="title"><h1>SUNBACK</h1><p>the world only wakes where you carry the sun</p></div>
+ <div id="quest"><b id="qhead">Wake the 12 valley beacons</b><span id="qsub">Carry the sun to a beacon and press E</span></div>
+ <canvas id="map" width="190" height="190"></canvas>
+ <div id="bars">
+  <div>☀ Sun <span id="sunpct"></span></div><div class="bar" id="sunbar"><i></i></div>
+  <div>🔥 Scorch</div><div class="bar" id="scorchbar"><i></i></div>
+  <div id="stats"></div>
+ </div>
+ <div id="keys">WASD move · mouse drag look<br>Shift sprint · Space jump/glide<br>E wake / deliver · F cart · M map route</div>
+ <div id="toast"></div>
+</div>
+<div id="menu"><div class="card">
+ <h1>SUNBACK</h1>
+ <p>The sun fell. You picked it up. Now spring follows you —<br>and only you. Wake all 12 valleys before it burns down.</p>
+ <button id="b-story">▶ Story — wake 12 beacons</button>
+ <button id="b-free">Free Roam — no timer</button>
+ <p class="small">12 valleys · 36 landmarks · 96 dawn contracts · foot + sun-cart · WASD + mouse</p>
+</div></div>
+<script src="src/world.js"></script>
+<script>
+'use strict';
+const S = window.SUNBACK, qs = new URLSearchParams(location.search);
+const SHOT = ['1','2','3','4'].includes(qs.get('shot')) ? +qs.get('shot') : 0;
+const clamp = S.clamp, TAU = Math.PI * 2;
+const landmarks = S.buildLandmarks(), contracts = S.buildContracts(landmarks);
+
+// ---------- WebGL ----------
+const cv = document.getElementById('gl'), gl = cv.getContext('webgl');
+if (!gl) document.body.innerHTML = '<p style="padding:40px">SUNBACK needs WebGL.</p>';
+function resize(){ cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio;
+  gl.viewport(0,0,cv.width,cv.height); }
+addEventListener('resize', resize); resize();
+
+const VS = `
+attribute vec3 aPos; attribute vec3 aNor; attribute vec3 aFro; attribute vec3 aTha; attribute float aEmi;
+uniform mat4 uMVP; uniform vec3 uSun; uniform float uRad; uniform float uTime;
+varying vec3 vCol; varying float vFog; varying float vEmi; varying float vThaw;
+void main(){
+  vec4 wp = vec4(aPos,1.0);
+  float d = distance(aPos.xz, uSun.xz);
+  float t = 1.0 - smoothstep(uRad*0.72, uRad, d);
+  vThaw = t;
+  vec3 base = mix(aFro, aTha, t);
+  vec3 n = normalize(aNor);
+  vec3 sunDir = normalize(uSun - aPos + vec3(0.0,18.0,0.0));
+  float dif = max(dot(n, sunDir), 0.0);
+  float amb = mix(0.68, 0.66, t);
+  vec3 col = base * (amb + dif * mix(0.30, 0.80, t));
+  col += vec3(1.0,0.62,0.25) * pow(max(0.0,1.0-abs(d-uRad*0.86)/(uRad*0.14)),2.0) * 0.35; // thaw frontier glow
+  vCol = col; vEmi = aEmi;
+  vec4 clip = uMVP * wp; gl_Position = clip;
+  vFog = clamp(clip.w / 340.0, 0.0, 1.0);
+}`;
+const FS = `
+precision mediump float;
+varying vec3 vCol; varying float vFog; varying float vEmi; varying float vThaw;
+void main(){
+  vec3 sky = mix(vec3(0.36,0.47,0.66), vec3(0.62,0.78,0.95), vThaw);
+  vec3 c = mix(vCol, sky, vFog*vFog*0.55);
+  c += vCol * vEmi;
+  gl_FragColor = vec4(c, 1.0);
+}`;
+function shader(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const LOC = {};
+for (const n of ['aPos','aNor','aFro','aTha','aEmi']) LOC[n] = gl.getAttribLocation(prog, n);
+const U = {};
+for (const n of ['uMVP','uSun','uRad','uTime']) U[n] = gl.getUniformLocation(prog, n);
+gl.enable(gl.DEPTH_TEST);
+
+// ---------- geometry builder: every vertex carries frozen + thawed colour ----------
+function Builder(){ this.v = []; }
+Builder.prototype.tri = function(a,b,c,fro,tha,emi){
+  const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+  let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
+  const l=Math.hypot(nx,ny,nz)||1; nx/=l; ny/=l; nz/=l;
+  for (const p of [a,b,c]) this.v.push(p[0],p[1],p[2],nx,ny,nz,fro[0],fro[1],fro[2],tha[0],tha[1],tha[2],emi||0);
+};
+Builder.prototype.quad = function(a,b,c,d,fro,tha,emi){ this.tri(a,b,c,fro,tha,emi); this.tri(a,c,d,fro,tha,emi); };
+Builder.prototype.box = function(x,y,z,w,h,d,fro,tha,ry,emi){
+  const c=Math.cos(ry||0), s=Math.sin(ry||0), hw=w/2, hd=d/2;
+  const P=(lx,ly,lz)=>[x+lx*c+lz*s, y+ly, z-lx*s+lz*c];
+  const a=P(-hw,0,-hd),b=P(hw,0,-hd),e=P(hw,0,hd),f=P(-hw,0,hd);
+  const a2=P(-hw,h,-hd),b2=P(hw,h,-hd),e2=P(hw,h,hd),f2=P(-hw,h,hd);
+  this.quad(a,b,b2,a2,fro,tha,emi); this.quad(b,e,e2,b2,fro,tha,emi);
+  this.quad(e,f,f2,e2,fro,tha,emi); this.quad(f,a,a2,f2,fro,tha,emi);
+  this.quad(a2,b2,e2,f2,fro,tha,emi);
+};
+Builder.prototype.cone = function(x,y,z,r,h,fro,tha,seg,emi){
+  seg = seg||7;
+  for (let i=0;i<seg;i++){
+    const a1=i/seg*TAU, a2=(i+1)/seg*TAU;
+    this.tri([x+Math.cos(a1)*r,y,z+Math.sin(a1)*r],[x+Math.cos(a2)*r,y,z+Math.sin(a2)*r],[x,y+h,z],fro,tha,emi);
+  }
+};
+Builder.prototype.sphere = function(x,y,z,r,fro,tha,emi){
+  const la=10, lo=14;
+  for (let i=0;i<la;i++) for (let j=0;j<lo;j++){
+    const p=(u,v)=>{ const th=u/la*Math.PI, ph=v/lo*TAU;
+      return [x+r*Math.sin(th)*Math.cos(ph), y+r*Math.cos(th), z+r*Math.sin(th)*Math.sin(ph)]; };
+    this.quad(p(i,j),p(i,j+1),p(i+1,j+1),p(i+1,j),fro,tha,emi);
+  }
+};
+function upload(b){
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(b.v), gl.STATIC_DRAW);
+  return { buf, n: b.v.length/13 };
+}
+function drawMesh(m){
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
+  const st = 13*4;
+  gl.enableVertexAttribArray(LOC.aPos); gl.vertexAttribPointer(LOC.aPos,3,gl.FLOAT,false,st,0);
+  gl.enableVertexAttribArray(LOC.aNor); gl.vertexAttribPointer(LOC.aNor,3,gl.FLOAT,false,st,12);
+  gl.enableVertexAttribArray(LOC.aFro); gl.vertexAttribPointer(LOC.aFro,3,gl.FLOAT,false,st,24);
+  gl.enableVertexAttribArray(LOC.aTha); gl.vertexAttribPointer(LOC.aTha,3,gl.FLOAT,false,st,36);
+  gl.enableVertexAttribArray(LOC.aEmi); gl.vertexAttribPointer(LOC.aEmi,1,gl.FLOAT,false,st,48);
+  gl.drawArrays(gl.TRIANGLES, 0, m.n);
+}
+
+// ---------- build the frozen vale ----------
+const rand = S.rng(424242);
+const C = {
+  snow:[0.86,0.91,0.98], ice:[0.62,0.78,0.92], rockF:[0.55,0.60,0.70],
+  grass:[0.32,0.62,0.30], meadow:[0.55,0.78,0.34], sand:[0.85,0.74,0.50],
+  pineF:[0.45,0.58,0.62], pineT:[0.13,0.42,0.24], trunkF:[0.42,0.38,0.36], trunkT:[0.40,0.27,0.16],
+  wallF:[0.78,0.82,0.90], wallT:[0.92,0.84,0.68], roofF:[0.60,0.68,0.84], roofT:[0.72,0.30,0.20],
+  stoneF:[0.66,0.72,0.82], stoneT:[0.62,0.58,0.52], gold:[1.0,0.78,0.30]
+};
+const world = new Builder();
+// terrain grid
+{
+  const N = 96, half = S.WORLD/2, step = S.WORLD/N;
+  for (let i=0;i<N;i++) for (let j=0;j<N;j++){
+    const x=-half+i*step, z=-half+j*step;
+    const p=(dx,dz)=>[x+dx, S.heightAt(x+dx,z+dz), z+dz];
+    const h = S.heightAt(x+step/2, z+step/2);
+    const fro = h < S.WATER_Y+0.4 ? [0.78,0.88,0.97] : (h > 14 ? [0.97,0.98,1.0] : [0.90,0.93,0.99]);
+    const nse = 0.5+0.5*Math.sin(x*0.05+z*0.037)*Math.cos(z*0.043-x*0.02);
+    const tha = h < S.WATER_Y+0.4 ? [0.14,0.52,0.78] : h < -0.5 ? C.sand
+      : h > 14 ? [0.55,0.52,0.50]
+      : [0.30+nse*0.22, 0.58+nse*0.20, 0.26+nse*0.10];
+    world.quad(p(0,0),p(step,0),p(step,step),p(0,step),fro,tha);
+  }
+  // lake surface
+  world.quad([-175,S.WATER_Y,25],[-35,S.WATER_Y,25],[-35,S.WATER_Y,165],[-175,S.WATER_Y,165],
+    [0.70,0.85,0.97],[0.16,0.50,0.72]);
+}
+// road ring through the valleys (the route the brief asks to show)
+{
+  const pts = S.VALLEYS.map(v=>[v.x,v.z]);
+  for (let i=0;i<pts.length;i++){
+    const a=pts[i], b=pts[(i+1)%pts.length], seg=26;
+    for (let k=0;k<seg;k++){
+      const t0=k/seg, t1=(k+1)/seg;
+      const x0=a[0]+(b[0]-a[0])*t0, z0=a[1]+(b[1]-a[1])*t0;
+      const x1=a[0]+(b[0]-a[0])*t1, z1=a[1]+(b[1]-a[1])*t1;
+      const dx=x1-x0, dz=z1-z0, l=Math.hypot(dx,dz)||1, px=-dz/l*1.7, pz=dx/l*1.7;
+      const q=(x,z)=>[x, Math.max(S.heightAt(x,z),S.WATER_Y)+0.12, z];
+      world.quad(q(x0-px,z0-pz),q(x0+px,z0+pz),q(x1+px,z1+pz),q(x1-px,z1-pz),
+        [0.80,0.86,0.94],[0.62,0.48,0.32]);
+    }
+  }
+}
+// pines, rocks, houses, lanterns — countable depth, all placed deterministically
+let pineCount=0, rockCount=0, houseCount=0, lanternCount=0;
+for (let i=0;i<900 && pineCount<420;i++){
+  const x=(rand()-0.5)*390, z=(rand()-0.5)*390, y=S.heightAt(x,z);
+  if (y < S.WATER_Y+0.6 || y > 16) continue;
+  const s = 0.8+rand()*0.9;
+  world.box(x,y,z,0.5*s,1.6*s,0.5*s,C.trunkF,C.trunkT,rand()*TAU);
+  world.cone(x,y+1.2*s,z,2.0*s,4.6*s,C.pineF,C.pineT,7);
+  world.cone(x,y+3.4*s,z,1.4*s,3.4*s,C.pineF,[0.18,0.52,0.28],7);
+  pineCount++;
+}
+for (let i=0;i<260;i++){
+  const x=(rand()-0.5)*400, z=(rand()-0.5)*400, y=S.heightAt(x,z);
+  if (y < S.WATER_Y) continue;
+  const s=0.6+rand()*2.2;
+  world.cone(x,y-0.3,z,s,s*1.1,C.rockF,[0.52,0.50,0.47],5);
+  rockCount++;
+}
+for (const v of S.VALLEYS){
+  const n = 7 + Math.floor(rand()*5);
+  for (let i=0;i<n;i++){
+    const a=rand()*TAU, d=10+rand()*22, x=v.x+Math.cos(a)*d, z=v.z+Math.sin(a)*d, y=S.heightAt(x,z);
+    if (y < S.WATER_Y+0.5) continue;
+    const w=3.4+rand()*2.4, h=2.6+rand()*1.6, ry=rand()*TAU;
+    world.box(x,y,z,w,h,w*0.85,C.wallF,C.wallT,ry);
+    world.cone(x,y+h,z,w*0.78,1.9,C.roofF,C.roofT,4);
+    world.box(x,y+0.9,z,w*0.2,1.8,0.2,C.trunkF,[1.0,0.72,0.30],ry,0.9); // lit window
+    houseCount++;
+  }
+}
+for (const lm of landmarks){
+  const y = lm.y, x = lm.x, z = lm.z;
+  if (lm.kind==='tower'){ world.box(x,y,z,3.4,13,3.4,C.stoneF,C.stoneT,0.4);
+    world.cone(x,y+13,z,3.1,4.4,C.roofF,C.roofT,4); }
+  else if (lm.kind==='arch'){ world.box(x-3,y,z,1.6,8,1.6,C.stoneF,C.stoneT,0);
+    world.box(x+3,y,z,1.6,8,1.6,C.stoneF,C.stoneT,0); world.box(x,y+8,z,8.4,1.6,1.8,C.stoneF,C.gold,0); }
+  else if (lm.kind==='statue'){ world.box(x,y,z,3,2,3,C.stoneF,C.stoneT,0.2);
+    world.cone(x,y+2,z,1.7,7,C.stoneF,[0.85,0.72,0.45],6); world.sphere(x,y+10,z,1.1,C.stoneF,C.gold,0.4); }
+  else if (lm.kind==='mill'){ world.box(x,y,z,4.4,8,4.4,C.wallF,C.wallT,0.3);
+    world.cone(x,y+8,z,3.6,3,C.roofF,C.roofT,4);
+    for (let k=0;k<4;k++){ const a=k*Math.PI/2+0.5;
+      world.box(x+Math.cos(a)*3.4,y+6.4+Math.sin(a)*3.4,z+2.4,0.5,5.6,0.3,C.trunkF,C.trunkT,a); } }
+  else if (lm.kind==='shrine'){ world.box(x,y,z,5,1,5,C.stoneF,C.stoneT,0);
+    for (const dx of[-2,2]) for (const dz of[-2,2]) world.box(x+dx,y+1,z+dz,0.6,4.4,0.6,C.stoneF,C.gold,0);
+    world.cone(x,y+5.4,z,4.2,2.4,C.roofF,C.roofT,4); }
+  else { world.box(x,y+0.4,z,11,0.8,3,C.trunkF,C.trunkT,rand()*TAU); // bridge deck
+    world.box(x-4,y-2,z,1.2,4,2.6,C.stoneF,C.stoneT,0); world.box(x+4,y-2,z,1.2,4,2.6,C.stoneF,C.stoneT,0); }
+  // lantern post at every landmark + along the road: 96 lanterns total target
+  world.box(x+3.4,y,z+3.4,0.28,3.2,0.28,C.trunkF,C.trunkT,0);
+  world.sphere(x+3.4,y+3.6,z+3.4,0.55,C.ice,C.gold,1.2);
+  lanternCount++;
+}
+for (let i=0;i<60;i++){ // road lanterns
+  const v=S.VALLEYS[i%12], w=S.VALLEYS[(i+1)%12], t=rand();
+  const x=v.x+(w.x-v.x)*t+(rand()-0.5)*8, z=v.z+(w.z-v.z)*t+(rand()-0.5)*8, y=S.heightAt(x,z);
+  if (y<S.WATER_Y) continue;
+  world.box(x,y,z,0.28,3.2,0.28,C.trunkF,C.trunkT,0);
+  world.sphere(x,y+3.6,z,0.55,C.ice,C.gold,1.2); lanternCount++;
+}
+// 12 dawn beacons: tall crystal spires, dark until woken
+const beaconPos = S.VALLEYS.map(v=>({x:v.x, z:v.z, y:S.heightAt(v.x,v.z)}));
+for (const b of beaconPos){
+  world.box(b.x,b.y,b.z,6,1.6,6,C.stoneF,C.stoneT,0.3);
+  world.cone(b.x,b.y+1.6,b.z,2.2,15,C.ice,[0.98,0.80,0.42],6,0.25);
+}
+const worldMesh = upload(world);
+
+// sun shards scattered on the road ring
+const shards = [];
+for (let i=0;i<72;i++){
+  const v=S.VALLEYS[i%12], w=S.VALLEYS[(i+5)%12], t=rand();
+  const x=v.x+(w.x-v.x)*t+(rand()-0.5)*36, z=v.z+(w.z-v.z)*t+(rand()-0.5)*36;
+  shards.push({x, z, y:Math.max(S.heightAt(x,z),S.WATER_Y)+1.4, got:false});
+}
+
+// ---------- game state ----------
+const G = {
+  mode:'menu', x:0, z:168, y:0, vy:0, yaw:Math.PI, camYaw:Math.PI, camPitch:0.42,
+  speed:0, onCart:false, sun:100, shardN:0, scorch:0, woken:new Set(),
+  contract:null, done:0, time:0, over:false, routeTo:0, msg:''
+};
+G.y = S.heightAt(G.x,G.z);
+const keys = {};
+addEventListener('keydown', e=>{ keys[e.code]=true;
+  if (e.code==='KeyE') interact();
+  if (e.code==='KeyF') toggleCart();
+  if (e.code==='KeyM') cycleRoute();
+});
+addEventListener('keyup', e=>keys[e.code]=false);
+let drag=null;
+cv.addEventListener('mousedown', e=>drag=[e.clientX,e.clientY]);
+addEventListener('mouseup', ()=>drag=null);
+addEventListener('mousemove', e=>{ if(!drag) return;
+  G.camYaw -= (e.clientX-drag[0])*0.005;
+  G.camPitch = clamp(G.camPitch + (e.clientY-drag[1])*0.004, 0.08, 1.15);
+  drag=[e.clientX,e.clientY]; });
+
+let audio=null;
+function chime(f){ try{
+  audio = audio || new (window.AudioContext||window.webkitAudioContext)();
+  const o=audio.createOscillator(), g=audio.createGain();
+  o.frequency.value=f; o.type='sine'; g.gain.setValueAtTime(0.12,audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001,audio.currentTime+0.7);
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime+0.7);
+}catch(e){} }
+function toast(t){ const el=document.getElementById('toast'); el.textContent=t; el.style.opacity=1;
+  clearTimeout(toast._t); toast._t=setTimeout(()=>el.style.opacity=0,2600); }
+
+function nearestBeacon(){ let bi=-1,bd=1e9;
+  beaconPos.forEach((b,i)=>{ if(G.woken.has(i))return;
+    const d=Math.hypot(b.x-G.x,b.z-G.z); if(d<bd){bd=d;bi=i;} });
+  return {i:bi,d:bd}; }
+function nearestLandmark(){ let bi=-1,bd=1e9;
+  landmarks.forEach((l,i)=>{ const d=Math.hypot(l.x-G.x,l.z-G.z); if(d<bd){bd=d;bi=i;} });
+  return {i:bi,d:bd}; }
+
+function interact(){
+  if (G.mode==='menu'||G.over) return;
+  const nb = nearestBeacon();
+  if (nb.i>=0 && nb.d<11){
+    G.woken.add(nb.i); G.sun = Math.min(100, G.sun+14); chime(660+G.woken.size*40);
+    toast('☀ '+S.VALLEYS[nb.i].name+' wakes!  '+G.woken.size+' / 12 valleys');
+    if (G.woken.size===12) endGame(true);
+    return;
+  }
+  const nl = nearestLandmark();
+  if (nl.d<9){
+    if (G.contract && G.contract.to===nl.i){
+      G.shardN += G.contract.reward; G.sun=Math.min(100,G.sun+8); G.done++;
+      toast('Delivered! +'+G.contract.reward+' sun shards'); chime(880);
+      G.contract=null; return;
+    }
+    if (!G.contract){
+      const c = contracts.find(c=>c.from===nl.i && c.id%3===G.done%3) || contracts.find(c=>c.from===nl.i);
+      if (c){ G.contract=c; toast('Contract: '+c.text); chime(520); return; }
+    }
+  }
+  toast('Nothing here — follow the gold route on the map');
+}
+function toggleCart(){
+  if (G.mode==='menu'||G.over) return;
+  G.onCart=!G.onCart; chime(G.onCart?440:330);
+  toast(G.onCart?'🛒 On the sun-cart: faster, wider spring':'On foot');
+}
+function cycleRoute(){
+  const nb=nearestBeacon(); G.routeTo = nb.i>=0?nb.i:0;
+  toast('Route → '+S.VALLEYS[G.routeTo].name);
+}
+function endGame(won){
+  G.over=true;
+  document.getElementById('qhead').textContent = won?'☀ ALL 12 VALLEYS AWAKE — SPRING WINS':'🌑 Your sun burned down';
+  document.getElementById('qsub').textContent = won
+    ? 'You carried dawn across the whole vale in '+Math.round(G.time)+'s · '+G.done+' contracts delivered'
+    : G.woken.size+' / 12 valleys woken · collect shards and wake beacons to refuel · refresh to retry';
+  chime(won?990:196);
+}
+function start(mode){
+  G.mode=mode; document.getElementById('menu').style.display='none';
+  toast(mode==='story'?'Wake 12 beacons before your sun burns down':'Free roam — spring follows you');
+  chime(587);
+}
+document.getElementById('b-story').onclick=()=>start('story');
+document.getElementById('b-free').onclick=()=>start('free');
+
+// deer that only move inside the thaw — the world visibly waking up
+const deer=[];
+for (let i=0;i<26;i++){ const x=(rand()-0.5)*340, z=(rand()-0.5)*340;
+  deer.push({x,z,a:rand()*TAU,t:rand()*10}); }
+
+function update(dt){
+  if (G.mode==='menu'||G.over) { G.time+=dt*0.2; return; }
+  G.time+=dt;
+  let mx=0,mz=0;
+  if (keys.KeyW||keys.ArrowUp) mz+=1; if (keys.KeyS||keys.ArrowDown) mz-=1;
+  if (keys.KeyA||keys.ArrowLeft) mx-=1; if (keys.KeyD||keys.ArrowRight) mx+=1;
+  const moving = (mx||mz);
+  const sprint = keys.ShiftLeft||keys.ShiftRight;
+  const maxSp = (G.onCart?26:sprint?17:10.5);
+  if (moving){
+    const a = Math.atan2(mx,mz) + G.camYaw;
+    G.yaw = a;
+    G.speed = Math.min(maxSp, G.speed + dt*22);
+    G.x += Math.sin(a)*G.speed*dt; G.z += Math.cos(a)*G.speed*dt;
+  } else G.speed = Math.max(0, G.speed - dt*26);
+  G.x=clamp(G.x,-198,198); G.z=clamp(G.z,-198,198);
+  const ground = Math.max(S.heightAt(G.x,G.z), S.WATER_Y);
+  if (keys.Space && G.y<=ground+0.05) G.vy=8.5;
+  G.vy -= dt*(keys.Space&&G.vy<0?7:22); // hold Space to glide on warm air
+  G.y += G.vy*dt;
+  if (G.y<ground){ G.y=ground; G.vy=0; }
+  // sun economy + scorch
+  if (G.mode==='story'){
+    G.sun -= dt*0.55;
+    if (G.sun<=0){ G.sun=0; endGame(false); }
+  }
+  G.scorch = clamp(G.scorch + S.scorchRate(G.speed)*dt*7, 0, 100);
+  if (G.scorch>=100 && G.mode==='story'){ G.sun-=dt*3; }
+  // shards
+  for (const s of shards){ if(!s.got && Math.hypot(s.x-G.x,s.z-G.z)<4){
+    s.got=true; G.shardN++; G.sun=Math.min(100,G.sun+3.5); chime(1175); } }
+  // deer wander only when thawed
+  const rad = S.sunRadius(G.shardN,G.onCart);
+  for (const d of deer){
+    if (S.thawAt(Math.hypot(d.x-G.x,d.z-G.z),rad)>0.4){
+      d.t+=dt; if (d.t>3){ d.t=0; d.a=rand()*TAU; }
+      d.x+=Math.sin(d.a)*dt*3.2; d.z+=Math.cos(d.a)*dt*3.2;
+    }
+  }
+}
+
+// ---------- matrices ----------
+function mvp(camX,camY,camZ,lookX,lookY,lookZ){
+  const fov=1.05, asp=cv.width/cv.height, near=0.1, far=620;
+  const f=1/Math.tan(fov/2);
+  const P=[f/asp,0,0,0, 0,f,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+  let zx=camX-lookX, zy=camY-lookY, zz=camZ-lookZ;
+  let l=Math.hypot(zx,zy,zz); zx/=l; zy/=l; zz/=l;
+  let xx=zz, xy=0, xz=-zx; l=Math.hypot(xx,xy,xz)||1; xx/=l; xz/=l;
+  const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  const V=[xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+    -(xx*camX+xy*camY+xz*camZ), -(yx*camX+yy*camY+yz*camZ), -(zx*camX+zy*camY+zz*camZ),1];
+  const M=new Float32Array(16);
+  for (let c=0;c<4;c++) for (let r=0;r<4;r++){
+    let s=0; for (let k=0;k<4;k++) s+=P[k*4+r]*V[c*4+k]; M[c*4+r]=s; }
+  return M;
+}
+
+// dynamic geometry rebuilt each frame (player, sun, cart, deer, shards, beacon flames)
+function dynamicMesh(t){
+  const b=new Builder(), x=G.x, y=G.y, z=G.z, ry=G.yaw;
+  const bob = Math.sin(t*9)*0.09*Math.min(1,G.speed/8);
+  // keeper: red cloak cone, head, scarf — small against the sun on their back
+  b.cone(x,y+bob,z,1.05,2.9,[0.62,0.16,0.14],[0.85,0.20,0.14],8);
+  b.sphere(x,y+3.2+bob,z,0.52,[0.92,0.78,0.62],[0.95,0.80,0.64],0);
+  b.cone(x,y+3.45+bob,z,0.62,0.9,[0.85,0.55,0.18],[0.98,0.68,0.20],7,0.4); // dawn hood
+  b.box(x-Math.sin(ry)*0.55,y+1.9+bob,z-Math.cos(ry)*0.55,1.15,0.34,0.34,[0.9,0.6,0.2],[1,0.72,0.25],ry,0.5);
+  // THE SUN on the back: huge emissive sphere, the whole game in one object
+  const sx=x-Math.sin(ry)*2.3, sz=z-Math.cos(ry)*2.3, sy=y+5.5+bob;
+  const pulse = 1+Math.sin(t*2.4)*0.045, sunR=(G.onCart?2.5:1.95)*pulse*(0.75+G.sun/400);
+  b.sphere(sx,sy,sz,sunR,[1,0.72,0.28],[1,0.80,0.34],1.6);
+  b.sphere(sx,sy,sz,sunR*1.28,[1,0.55,0.18],[1,0.62,0.22],0.55);
+  // sun rays
+  for (let i=0;i<8;i++){ const a=t*0.5+i/8*TAU;
+    b.cone(sx+Math.cos(a)*sunR*1.45, sy+Math.sin(a)*sunR*1.45-0.5, sz, 0.34, 1.5,
+      [1,0.7,0.25],[1,0.78,0.3],4,1.2); }
+  if (G.onCart){
+    const cx=x-Math.sin(ry)*3.4, cz=z-Math.cos(ry)*3.4, cy=Math.max(S.heightAt(cx,cz),S.WATER_Y);
+    b.box(cx,cy+0.9,cz,3.6,0.5,5.2,C.trunkF,[0.55,0.36,0.20],ry);
+    for (const dx of[-1.9,1.9]) for (const dz of[-1.9,1.9])
+      b.sphere(cx+dx*Math.cos(ry)+dz*Math.sin(ry),cy+0.75,cz-dx*Math.sin(ry)+dz*Math.cos(ry),
+        0.78,C.trunkF,[0.35,0.22,0.13],0);
+    b.box(cx,cy+1.4,cz,3.2,1.1,0.4,C.wallF,[0.9,0.75,0.45],ry); // cargo of dawn jars
+    for (let i=0;i<5;i++) b.sphere(cx-1.2+i*0.6,cy+2.3,cz,0.34,C.ice,C.gold,1.3);
+  }
+  for (const d of deer){
+    const dy=Math.max(S.heightAt(d.x,d.z),S.WATER_Y);
+    b.box(d.x,dy+0.9,d.z,0.7,0.9,1.7,[0.62,0.66,0.74],[0.62,0.42,0.26],d.a);
+    b.box(d.x+Math.sin(d.a)*1.0,dy+1.7,d.z+Math.cos(d.a)*1.0,0.45,0.6,0.7,
+      [0.62,0.66,0.74],[0.66,0.46,0.30],d.a);
+    b.cone(d.x+Math.sin(d.a)*1.0,dy+2.2,d.z+Math.cos(d.a)*1.0,0.4,0.9,C.ice,C.gold,4,0.3);
+  }
+  for (const s of shards){ if (s.got) continue;
+    b.cone(s.x,s.y+Math.sin(t*3+s.x)*0.3,s.z,0.55,1.6,C.ice,[1,0.82,0.36],5,1.4); }
+  beaconPos.forEach((bp,i)=>{
+    if (G.woken.has(i))
+      b.sphere(bp.x,bp.y+17.5+Math.sin(t*2+i)*0.4,bp.z,2.1,[1,0.75,0.3],[1,0.82,0.36],1.8);
+  });
+  return upload(b);
+}
+
+// ---------- HUD / minimap ----------
+const mapC=document.getElementById('map').getContext('2d');
+function drawMap(){
+  const W=190, sc=W/440, px=v=>W/2+v*sc;
+  mapC.fillStyle='#16283f'; mapC.fillRect(0,0,W,W);
+  mapC.fillStyle='#274b73'; mapC.beginPath(); mapC.arc(px(-105),px(95),52*sc,0,TAU); mapC.fill();
+  // route to target beacon
+  const nb=nearestBeacon(), tgt = nb.i>=0?beaconPos[nb.i]:null;
+  if (tgt){ mapC.strokeStyle='#ffd98a'; mapC.lineWidth=2.5; mapC.setLineDash([6,4]);
+    mapC.beginPath(); mapC.moveTo(px(G.x),px(G.z)); mapC.lineTo(px(tgt.x),px(tgt.z)); mapC.stroke();
+    mapC.setLineDash([]); }
+  mapC.fillStyle='#9db8d8';
+  for (const l of landmarks) mapC.fillRect(px(l.x)-1.5,px(l.z)-1.5,3,3);
+  beaconPos.forEach((b,i)=>{ mapC.fillStyle=G.woken.has(i)?'#ffd98a':'#5b7ba6';
+    mapC.beginPath(); mapC.arc(px(b.x),px(b.z),5,0,TAU); mapC.fill();
+    mapC.strokeStyle='#fff'; mapC.lineWidth=1; mapC.stroke(); });
+  if (G.contract){ const l=landmarks[G.contract.to];
+    mapC.fillStyle='#7dff9a'; mapC.beginPath(); mapC.arc(px(l.x),px(l.z),6,0,TAU); mapC.fill(); }
+  // thaw ring + player arrow
+  const rad=S.sunRadius(G.shardN,G.onCart);
+  mapC.strokeStyle='rgba(255,180,80,.85)'; mapC.lineWidth=2;
+  mapC.beginPath(); mapC.arc(px(G.x),px(G.z),rad*sc,0,TAU); mapC.stroke();
+  mapC.fillStyle='#fff'; mapC.save(); mapC.translate(px(G.x),px(G.z)); mapC.rotate(-G.yaw+Math.PI);
+  mapC.beginPath(); mapC.moveTo(0,-8); mapC.lineTo(5,6); mapC.lineTo(-5,6); mapC.closePath(); mapC.fill();
+  mapC.restore();
+  mapC.fillStyle='#ffd98a'; mapC.font='bold 11px Georgia'; mapC.fillText('MAP · route',8,15);
+}
+function drawHUD(){
+  document.querySelector('#sunbar i').style.width=G.sun+'%';
+  document.querySelector('#scorchbar i').style.width=G.scorch+'%';
+  document.getElementById('sunpct').textContent=Math.round(G.sun)+'%';
+  const nb=nearestBeacon();
+  document.getElementById('stats').innerHTML =
+    '☀ Valleys <b>'+G.woken.size+'/12</b> · ✦ Shards '+G.shardN+'<br>'+
+    '📜 Contracts '+G.done+(G.contract?' · carrying: '+G.contract.goods:'')+'<br>'+
+    (nb.i>=0?'🧭 '+S.VALLEYS[nb.i].name+' · '+Math.round(nb.d)+'m':'🧭 All awake')+
+    (G.onCart?' · 🛒 cart':'');
+  if (!G.over && G.mode!=='menu'){
+    const nl=nearestLandmark();
+    document.getElementById('qsub').textContent =
+      nb.i>=0 && nb.d<11 ? 'Press E — wake '+S.VALLEYS[nb.i].name+'!'
+      : nl.d<9 ? '📍 '+landmarks[nl.i].name+' — press E for contracts'
+      : 'Follow the gold route · spring only exists around you · standing still scorches';
+  }
+  drawMap();
+}
+
+// ---------- shot staging (real renders, deterministic poses) ----------
+function stageShot(n){
+  document.getElementById('menu').style.display='none';
+  G.mode='story';
+  if (n===1){ // hero: keeper + sun side-on, thaw ring cutting frozen vale in half
+    G.x=18; G.z=104; G.yaw=2.35; G.camYaw=2.35+1.25; G.camPitch=0.26;
+    G.woken=new Set([0]); G.shardN=6; G.sun=92;
+  } else if (n===2){ // cart on the road by the lake, spring wake behind
+    G.x=-64; G.z=58; G.yaw=-2.2; G.camYaw=-2.2+1.15; G.camPitch=0.27;
+    G.onCart=true; G.woken=new Set([0,1,2]); G.shardN=14; G.sun=84;
+  } else if (n===3){ // waking a beacon, deer + houses thawed around
+    const b=beaconPos[11]; G.x=b.x-9; G.z=b.z+13; G.yaw=Math.atan2(b.x-G.x,b.z-G.z);
+    G.camYaw=G.yaw+0.5; G.camPitch=0.36; G.woken=new Set([0,1,2,3,4,10]);
+    G.shardN=22; G.sun=76; G.contract=contracts[3];
+  } else { // high view: whole vale, gold route, half the beacons lit
+    G.x=10; G.z=60; G.yaw=Math.PI; G.camYaw=Math.PI; G.camPitch=1.05;
+    G.woken=new Set([0,1,2,3,4,5,9,10]); G.shardN=30; G.sun=68;
+  }
+  G.y=Math.max(S.heightAt(G.x,G.z),S.WATER_Y);
+  G.speed=9;
+}
+
+let last=performance.now(), dynMesh=null;
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  if (!SHOT) update(dt);
+  const t=now/1000;
+  const dist = SHOT===4?95:SHOT===1?21:26;
+  const cx=G.x-Math.sin(G.camYaw)*Math.cos(G.camPitch)*dist;
+  const cz=G.z-Math.cos(G.camYaw)*Math.cos(G.camPitch)*dist;
+  const cy=G.y+4+Math.sin(G.camPitch)*dist;
+  gl.clearColor(0.45,0.58,0.78,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(U.uMVP,false,mvp(cx,cy,cz,G.x,G.y+3.2,G.z));
+  gl.uniform3f(U.uSun,G.x,G.y+4,G.z);
+  gl.uniform1f(U.uRad,S.sunRadius(G.shardN,G.onCart)*(0.72+G.sun/360));
+  gl.uniform1f(U.uTime,t);
+  drawMesh(worldMesh);
+  if (dynMesh) gl.deleteBuffer(dynMesh.buf);
+  dynMesh=dynamicMesh(SHOT?12.0:t);
+  drawMesh(dynMesh);
+  drawHUD();
+  if (SHOT){ window.__shotReady=true; }
+  requestAnimationFrame(frame);
+}
+if (SHOT) stageShot(SHOT);
+window.__sunback={G,landmarks,contracts,pineCount,rockCount,houseCount,lanternCount};
+requestAnimationFrame(frame);
+</script></body></html>
